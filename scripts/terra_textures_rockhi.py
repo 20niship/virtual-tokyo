@@ -54,11 +54,11 @@ def make(name, w):
 
 W = dict(crack=0, crack_depth=0, pits=0, layers=0, nl=0)
 PRESETS = {
-    "round": dict(W, grain=0.5, wrinkle=0.35, mid=0.5, crack=40, crack_depth=0.25, pits=0.1),
-    "angular": dict(W, grain=0.3, wrinkle=0.7, mid=0.4, crack=70, crack_depth=0.55, pits=0.3),
+    "round": dict(W, grain=0.5, wrinkle=0.5, mid=0.5, pits=0.1),
+    "angular": dict(W, grain=0.4, wrinkle=0.9, mid=0.4, pits=0.2),
     "slab": dict(W, grain=0.3, wrinkle=0.5, mid=0.3, crack=30, crack_depth=0.4, layers=0.7, nl=14),
     "karst": dict(W, grain=0.3, wrinkle=0.8, mid=0.5, crack=25, crack_depth=0.4, pits=0.5),
-    "soft": dict(W, grain=0.6, wrinkle=0.4, mid=0.5, crack=20, crack_depth=0.2, pits=0.4),
+    "soft": dict(W, grain=0.6, wrinkle=0.4, mid=0.5, pits=0.4),
 }
 if __name__ == "__main__":
     for k, w in PRESETS.items():

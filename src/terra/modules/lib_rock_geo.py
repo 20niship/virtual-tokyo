@@ -140,7 +140,7 @@ def hi_detail(P, nrm, rng, R, shape, sub):
 def blob(m, R, rng, kind, st, lod, ctr=(0, 0, 0), sink=0.25, flat=None, sub_cap=4):
     """岩種の形の塊を追加し、切り落とし面のフラグ列を返す。lod: near=icosphere 2 分割(320 面) / far=1 分割(80 面) / hi=5〜6 分割(2 万〜8 万面)+微細起伏"""
     sp = KINDS[kind]
-    sub = min((4 if R > 1.5 else 3 if R > 0.5 else 2), sub_cap) if lod == "near" else min(6 if R > 1.0 else 5, sub_cap) if lod == "hi" else 1
+    sub = min((4 if R > 0.5 else 3), sub_cap) if lod == "near" else min(6 if R > 1.0 else 5, sub_cap) if lod == "hi" else 1
     if sub not in _ICO:
         _ICO[sub] = _ico(sub)
     V, F = _ICO[sub]
@@ -151,6 +151,13 @@ def blob(m, R, rng, kind, st, lod, ctr=(0, 0, 0), sink=0.25, flat=None, sub_cap=
     if sp["shape"] == "karst":                                                                    # 溶食: 高周波の凹み
         hi = _noise_dir(rng, 9)(d * 2.3)
         rad = rad * (1 - 0.32 * np.clip(-hi - 0.1, 0, 1))
+    k = 0.0 if kind == "river" else _sdf.FRACTURE[sp["shape"]]
+    if k:
+        rn = np.random.default_rng(rng.getrandbits(32))
+        box = (np.abs(d) ** 4).sum(1) ** -0.25                                                   # 角丸の立方体を土台にする(大きな面と稜)
+        rad = rad * (1 + 0.6 * (box - 1) * min(k + 0.3, 1)) * 0.93 * _sdf.fracture(d, rn, k, st["weathering"])
+        if lod == "near":
+            rad = rad * (1 + 0.07 * _sdf.fbm_pts(d * R, rn, 0.5 * R, 0.06 * R, ridged=True))                # 細かい肌
     P = d * rad[:, None]
     P[:, 2] *= flat if flat is not None else sp["flat"]
     P[:, 0] *= rng.uniform(0.85, 1.3)
@@ -225,6 +232,13 @@ def _to_vcol(m, kind, st, n0, rng, R):
     rn = np.random.default_rng(int(rng.random() * 2 ** 31))
     st2 = dict(st, weathering=max(st["weathering"], 0.3))
     ctx = dict(tone=lambda P: 0.0 * P[:, 2], pitdark=0)
+    E = np.array([(f[i], f[(i + 1) % len(f)]) for f in m.f if max(f) < n0 for i in range(len(f))])
+    nb, cnt = np.zeros_like(V), np.zeros(n0)
+    for a, b in ((0, 1), (1, 0)):
+        np.add.at(nb, E[:, a], V[E[:, b]])
+        np.add.at(cnt, E[:, a], 1)
+    cs = ((V - nb / np.maximum(cnt, 1)[:, None]) * nrm).sum(1)                              # 凸(+)の稜は明るく、窪みは暗く
+    ctx["cs"] = cs / max(float(np.percentile(np.abs(cs), 95)), 1e-9)
     col = _crag.vertex_colors(V, nrm, None, kind, "boulder", st2, rn, R, ctx, 1.0, tint_hex=KINDS[kind]["tint"])
     m.vcol = np.concatenate([col, np.ones((len(m.v) - n0, 3), np.float32)])
     base = f"rk_{kind}"
@@ -246,7 +260,7 @@ def _rock_fn(kind, form, v, lod):
                 R = {"s": 0.35, "m": 0.9, "l": 2.2}[form[-1]]
                 _sdf.build(m, kind, sh, st, rng, R, "boulder", (rng.uniform(0.85, 1.3), rng.uniform(0.85, 1.3), KINDS[kind]["flat"] * rng.uniform(0.9, 1.4)))
             return
-        m.smooth = hi or KINDS[kind]["shape"] in ("round", "soft", "karst")
+        m.smooth = hi or kind == "river"                                                     # 破断面の稜線を残す(平滑化しない)
         if form == "column":
             cf = column_bundle(m, 1.0, rng, kind, lod)
         elif form == "outcrop":

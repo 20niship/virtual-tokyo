@@ -198,8 +198,8 @@ def vertex_colors(v, nrm, f, kind, form, st, rng_np, A, ctx, Hh, tint_hex=None):
         cl = map_coordinates(laplace(gaussian_filter(f.d, 6.0)) / f.h ** 2, q, order=1)
         cs = cs / max(float(np.percentile(np.abs(cs), 95)), 1e-9)                   # 凸(+)/凹(-)の正規化
         cl = cl / max(float(np.percentile(np.abs(cl), 95)), 1e-9)
-    else:                                                                           # SDF の無いメッシュ(近接の転石): 曲率は使わない
-        cs = cl = np.zeros(n, np.float32)
+    else:                                                                           # SDF の無いメッシュ(近接の転石): 曲率はメッシュから渡す
+        cs, cl = ctx.get("cs", np.zeros(n)), np.zeros(n)
     zr = (P[:, 2] - P[:, 2].min()) / max(float(np.ptp(P[:, 2])), 1e-6)
     tint = S._rgb(tint_hex or S.KINDS_TINT[kind]) / 255.0                                       # 材質の tint(sRGB)
     base = np.tile(tint, (n, 1))
@@ -220,6 +220,7 @@ def vertex_colors(v, nrm, f, kind, form, st, rng_np, A, ctx, Hh, tint_hex=None):
     # 凹部・ピット内は暗い(奥行きの陰影を色でも補う。真っ黒にはしない)
     occ = _sm(-(cs + 0.15 * cl), 0.05, 1.0)
     col = col * (1.0 - 0.5 * occ)[:, None]
+    col = col * (1.0 + 0.3 * _sm(cs, 0.3, 1.2))[:, None]                               # 稜線の明るい縁(角の摩耗で新しい面が出る)
     # 水際の帯(高さで滑らかに): 藻 → 濡れ → 塩
     if "zw" in ctx:
         fr = fbm_pts(P * 2.0 + 60.0, rng_np, 0.6, 0.06)
