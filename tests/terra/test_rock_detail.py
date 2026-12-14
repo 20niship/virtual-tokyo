@@ -86,3 +86,14 @@ def test_sea_cliff_coast(tmp_path):
         assert (doc.scatter["trees"]["pos"][:, 2] > sl + 1).all()         # 木は海・波食棚に立たない
     names = {str(a) for a in doc.scatter["rocks"]["assets"]}
     assert any("seacliff" in n for n in names) and any("seashore_boulder" in n for n in names)
+
+
+def test_fracture_field():
+    """Voronoi 破断面: 半径の倍率は平均ほぼ 1・稜線と凹面の差があり、風化で滑らかになる。k=0 は変形なし"""
+    from terra.modules.lib_rock_sdf import fracture
+    d = np.random.default_rng(0).normal(size=(4000, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    s = fracture(d, np.random.default_rng(1), 1.0)
+    assert 0.8 < s.mean() < 1.2 and s.std() > 0.08 and s.min() > 0.2
+    assert np.abs(fracture(d, np.random.default_rng(1), 1.0, 1.0) - s).max() > 0.01
+    assert np.allclose(fracture(d, np.random.default_rng(1), 0.0), 1)

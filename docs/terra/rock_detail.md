@@ -99,3 +99,31 @@ USD(usdc)の書き出しは頂点色を持たない(材質の tint のみ)。Ble
 - USD に頂点色が出ない(usdc は 1 色)。
 - 岩山 spire は頂部の形が乱数で大きく変わる(穴が大きすぎる個体がある)。
 - 地衣類のスケールは頂点間隔(hi で約 3cm)が下限で、それより細かい斑は無い。
+
+## 8. 第 3 弾: Voronoi 破断面(市販 Geometry Nodes 岩ジェネレータの調査を反映)
+
+参照: Ryan King Art「Rock Generator - Geometry Nodes」の商品ページと作者の解説動画(https://youtu.be/Hnm97p31R_k)。購入物は使わず、公開動画で示されるノード構成を読み取って独自に実装した。
+
+### 参照のノード構成
+
+立方体 → Subdivision Surface(Crease 0.2)→ 拡縮 (1, 1, 0.7) → Subdivision Surface → `位置 *= MapRange(Voronoi 4D F1, -0.24..0.91 → 0.22..1.0)` → `位置 *= Noise 4D(scale 0.14, detail 15, roughness 0.5)`
+
+| パラメータ | 既定値 | 内部 | 値を変えたときの変化 |
+|---|---|---|---|
+| Rock Sub-Surf / Detail Sub-Surf | 5 / 1 | 土台 / 仕上げの分割数 | 解像度 |
+| Random Shape | 1 | Voronoi の W(4D の第 4 軸) | 形の乱数(連続的に変わる) |
+| Rock Edges Size | 1.24 | Voronoi の Scale | 大きいほど破断面が小さく多い |
+| Edge Crease | 0.2 | 1 回目の Crease | 大きいほど角張った立方体に近い |
+| Edge Smoothness | 0 | Voronoi の Smoothness | 大きいほど稜線が丸まる |
+| Rock Scale | (1, 1, 0.7) | Transform | 扁平率 |
+| Detail Randomize / Detail Scale | 0 / 0.14 | Noise の W / Scale | 肌の乱数 / 起伏の細かさ |
+| Noise Detail / Roughness / Distortion | 15 / 0.5 / 0 | Noise | 低くすると滑らか / Distortion で流れた縞 |
+
+要点: **F1 距離で放射方向に縮めると、セル内が貝殻状の凹面、セル境界が鋭い稜線になる**。球 + 平面カット + 低周波ノイズでは出ない形。
+
+### 反映
+
+- `lib_rock_sdf.fracture()`: 同じ写像。強さは岩の形ごと(`FRACTURE`)、風化は Edge Smoothness に対応(smooth F1)。near/far の転石は角丸の立方体を土台にして適用、hi は SDF の塊に適用。river は対象外。
+- near の転石は平滑化をやめ、分割を 1 段増やして細かい ridged fBm を追加。稜線は頂点色で明るくする(参照の Edge Lightness)。
+- hi の不具合修正: 格子の高さ不足で上面に穴が開く / 割れ目が深く欠けと繋がって穴になる / 緻密な岩の欠けが丸い穴に見える。
+- Bump 画像(round・angular・soft)の網目状の割れ目を削除(乾いた泥に見える)。

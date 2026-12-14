@@ -3,6 +3,7 @@ import math
 
 import numpy as np
 from scipy.ndimage import gaussian_filter, label, laplace, map_coordinates
+from scipy.spatial import cKDTree
 from skimage.measure import marching_cubes
 
 from .registry import tex as _tex
@@ -51,6 +52,22 @@ def register_materials(kinds):
                 mat = _tex(sp["tex"], sp["size"] * 0.22, rough, 1.0, tint=_hex(t))
                 mat["hmap"] = hm
             _MAT[f"rkh_{k}_{v}"] = mat
+
+
+# 岩種の形ごとの破断面の強さ(0 = 無し)
+FRACTURE = {"round": 0.65, "angular": 1.0, "slab": 0.7, "karst": 0.8, "soft": 0.6, "coastal": 0.8}
+
+
+def fracture(d, rng_np, k, weathering=0.0):
+    """方向 d(N,3 単位ベクトル)ごとの半径の倍率: Voronoi の F1 距離で放射方向に縮める。
+    セル内は貝殻状の凹面、セル境界は鋭い稜線になる。風化するほど境界を丸める(smooth F1)"""
+    g = np.arange(-3, 4)
+    pts = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3) + rng_np.random((343, 3))
+    dist = cKDTree(pts).query(d * 1.1 + rng_np.random(3), k=4)[0]
+    t = 0.01 + 0.12 * weathering
+    f1 = dist[:, 0] - t * np.log(np.exp(-(dist - dist[:, :1]) / t).sum(1))
+    s = 0.22 + 0.78 * np.clip((f1 + 0.24) / 1.15, 0, 1)
+    return 1 + k * (s / 0.72 - 1)
 
 
 # ---- ノイズ ----
@@ -116,21 +133,28 @@ class Field:
     def pos(self, idx):
         return self.o + idx * self.h
 
-    def blob(self, c, R, sc, cuts, smooth, k_union):
+    def blob(self, c, R, sc, cuts, smooth, k_union, frac=0.0, weathering=0.0):
         """多面体の塊を c に追加(sc=軸ごとの伸縮)。内部は d<0"""
         rng = self.rng
-        sl = self.box(c, 1.5 * R * max(sc))
+        sl = self.box(c, 1.9 * R * max(sc))
         if sl is None:
             return
         X, Y, Z = self.coords(sl)
         Q = [(X - c[0]) / sc[0], (Y - c[1]) / sc[1], (Z - c[2]) / sc[2]]
-        d = np.sqrt(Q[0] ** 2 + Q[1] ** 2 + Q[2] ** 2) - R * 1.12
+        r = np.sqrt(Q[0] ** 2 + Q[1] ** 2 + Q[2] ** 2)
+        s = 1.0
+        if frac > 0:
+            u = np.stack([q.ravel() for q in Q], -1) / np.maximum(r.ravel()[:, None], 1e-9)
+            s = fracture(u, rng, frac, weathering).reshape(r.shape).astype(np.float32)
+            Q = [q / s for q in Q]
+            r = r / s
+        d = r - R * 1.12
         for _ in range(cuts):
             n = rng.normal(size=3)
             n /= np.linalg.norm(n)
             off = R * rng.uniform(0.5, 0.88)
             d = _smax(d, Q[0] * n[0] + Q[1] * n[1] + Q[2] * n[2] - off, smooth * R)
-        d *= min(sc)
+        d *= min(sc) * s
         self.d[sl] = _smin(self.d[sl], d, k_union) if k_union > 0 else np.minimum(self.d[sl], d)
 
     def carve(self, sl, sdf_region, k, fresh=False):
@@ -154,7 +178,7 @@ class Field:
             for _ in range(cnt):
                 idx = cand[rng.integers(len(cand))]
                 n0 = self.grad_at(idx)
-                n = n0 + 0.6 * rng.normal(size=3)
+                n = n0 + 0.25 * rng.normal(size=3)                                  # 傾き過ぎると半球の深い穴になる
                 n /= np.linalg.norm(n)
                 c = self.pos(idx)
                 rr = r * rng.uniform(0.7, 1.25)
@@ -209,7 +233,7 @@ class Field:
             dist = np.sqrt((X - c[0]) ** 2 + (Y - c[1]) ** 2 + (Z - c[2]) ** 2)
             q = (X - c[0]) * n[0] + (Y - c[1]) * n[1] + (Z - c[2]) * n[2]
             taper = np.clip(1 - (dist / L) ** 2, 0, 1)
-            self.carve(sl, np.abs(q) - w * taper, 0.5 * w)
+            self.carve(sl, np.maximum(np.abs(q) - w * taper, -self.d[sl] - 0.05 * R), 0.5 * w)     # 表面から浅く(深い溝は欠けと繋がって穴になる)
             self.cracks.append((c, n, L, w))
 
 
@@ -293,7 +317,7 @@ def _assign(v, fa, nr, f, st, kind, rng_np, R, zbase, spec, ctx=None):
         var = np.where(fresh > 0.4 + 0.5 * (1 - st["chipped"]), "fresh", var)
     stain = (streak > 0.45 - 0.4 * w) & (nz < 0.55) & (w > 0.3)
     var = np.where(stain, "rust", var)
-    dark = (crack > (0.6 if ctx else 0.25)) | (cl < (np.percentile(cl, 3) if ctx else -0.9)) & (cs < (np.percentile(cs, 20) if ctx else -0.2))
+    dark = (crack > (0.6 if ctx else 0.25)) | (cl < (np.percentile(cl, 3) if ctx else -2.5)) & (cs < (np.percentile(cs, 20) if ctx else -0.2))
     var = np.where(dark, "dark", var)
     wet = (cen[:, 2] < zbase + 0.07 * R) & (w > 0.3)
     var = np.where(wet, "wet", var)
@@ -332,9 +356,9 @@ def build(m, kind, sp_name, st, rng, R, form, sc, w_extent=None):
     scale_chip = sp["chips"] * (1 - 0.45 * st["weathering"]) + 0.2 * st["chipped"]
     smooth = sp["smooth"] * (1 + 1.5 * st["weathering"])
     if form == "boulder":
-        ext = R * 1.45 * max(sc)
-        f = Field((-ext, -ext, -R * 0.45), (ext, ext, R * 1.3), h, rng_np)
-        f.blob(np.array([0, 0, 0.3 * R * sc[2]]), R, sc, sp["cuts"], smooth, 0)
+        ext = R * 1.75 * max(sc)
+        f = Field((-ext, -ext, -R * 0.45), (ext, ext, R * 1.95 * sc[2]), h, rng_np)
+        f.blob(np.array([0, 0, 0.3 * R * sc[2]]), R, sc, sp["cuts"], smooth, 0, FRACTURE[sp_name], st["weathering"])
         A = R
     else:
         ext = 2.6 * R
@@ -342,16 +366,19 @@ def build(m, kind, sp_name, st, rng, R, form, sc, w_extent=None):
         for _ in range(3 + int(rng_np.integers(0, 3))):
             c = np.array([rng_np.uniform(-1.6, 1.6) * R * 0.9, rng_np.uniform(-1.2, 1.2) * R * 0.9, rng_np.uniform(0.0, 0.6) * R])
             Rb = R * rng_np.uniform(0.55, 0.95)
-            f.blob(c, Rb, (rng_np.uniform(0.85, 1.3), rng_np.uniform(0.85, 1.3), rng_np.uniform(0.5, 0.8)), sp["cuts"], smooth, 0.12 * R)
+            f.blob(c, Rb, (rng_np.uniform(0.85, 1.3), rng_np.uniform(0.85, 1.3), rng_np.uniform(0.5, 0.8)), sp["cuts"], smooth, 0.12 * R, FRACTURE[sp_name], st["weathering"])
         A = R * 1.6
     zb = f.o[2] + 0.25 * R * 0.0
     f.d = _smax(f.d, -(f.ax[2][None, None, :] + 0.1 * R), 0.05 * R)                         # 底は地面に埋める(z=-0.1R で平らに切る)
     rmin = 3.2 * h
-    f.chips(scale_chip, A, rmin)
-    f.pits(sp["pits"] * (0.6 + 0.8 * st["weathering"]), A, rmin)
+    holey = sp_name in ("karst", "coastal")
+    scale_chip *= 1.0 if holey else 0.3
+    depth_k = (0.08, 0.3) if holey else (0.02, 0.07)                        # 緻密な岩は薄く剥がれるだけ(深いと丸い穴に見える)
+    f.chips(scale_chip, A, rmin, depth_k)
+    f.pits(sp["pits"] * (0.6 + 0.8 * st["weathering"]) * (1.0 if holey else 0.15), A, rmin)
     f.add_cracks(int(sp["cracks"] * (1.3 - st["weathering"] * 0.5)), A, 0.9 * h)
     sculpt(f, A, sp, st, rng_np, strata_scale=max(0.18 * A, 0.06), noise_extent=A)
-    f.chips(0.25 * scale_chip, A * 0.3, rmin * 1.1)                                          # 皺の後にも小さな欠けを足す
+    f.chips(0.25 * scale_chip, A * 0.3, rmin * 1.1, depth_k)                                 # 皺の後にも小さな欠けを足す
     _keep_largest(f)
     out = _mesh_from(f)
     if out is None:
